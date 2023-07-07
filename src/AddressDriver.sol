@@ -1,30 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-only
 pragma solidity ^0.8.20;
 
-import {
-    AccountMetadata, Drips, StreamReceiver, IERC20, SafeERC20, SplitsReceiver
-} from "./Drips.sol";
+import {AccountMetadata, Drips, StreamReceiver, IERC20, SplitsReceiver} from "./Drips.sol";
 import {Managed} from "./Managed.sol";
-import {ERC2771Context} from "openzeppelin-contracts/metatx/ERC2771Context.sol";
+import {DriverTransferUtils} from "./DriverTransferUtils.sol";
 
 /// @notice A Drips driver implementing address-based account identification.
 /// Each address can use `AddressDriver` to control a single account ID derived from that address.
 /// No registration is required, an `AddressDriver`-based account ID
 /// for each address is available upfront.
-contract AddressDriver is Managed, ERC2771Context {
-    using SafeERC20 for IERC20;
-
+contract AddressDriver is DriverTransferUtils, Managed {
     /// @notice The Drips address used by this driver.
     Drips public immutable drips;
     /// @notice The driver ID which this driver uses when calling Drips.
     uint32 public immutable driverId;
 
-    /// @param _drips The Drips contract to use.
+    /// @param drips_ The Drips contract to use.
     /// @param forwarder The ERC-2771 forwarder to trust. May be the zero address.
-    /// @param _driverId The driver ID to use when calling Drips.
-    constructor(Drips _drips, address forwarder, uint32 _driverId) ERC2771Context(forwarder) {
-        drips = _drips;
-        driverId = _driverId;
+    /// @param driverId_ The driver ID to use when calling Drips.
+    constructor(Drips drips_, address forwarder, uint32 driverId_) DriverTransferUtils(forwarder) {
+        drips = drips_;
+        driverId = driverId_;
+    }
+
+    /// @notice Returns the address of the Drips contract to use for ERC-20 transfers.
+    function _drips() internal view override returns (Drips) {
+        return drips;
     }
 
     /// @notice Calculates the account ID for an address.
@@ -60,8 +61,7 @@ contract AddressDriver is Managed, ERC2771Context {
     /// @param transferTo The address to send collected funds to
     /// @return amt The collected amount
     function collect(IERC20 erc20, address transferTo) public whenNotPaused returns (uint128 amt) {
-        amt = drips.collect(_callerAccountId(), erc20);
-        if (amt > 0) drips.withdraw(erc20, transferTo, amt);
+        return _collectAndTransfer(_callerAccountId(), erc20, transferTo);
     }
 
     /// @notice Gives funds from the message sender to the receiver.
@@ -76,8 +76,7 @@ contract AddressDriver is Managed, ERC2771Context {
     /// If you use such tokens in the protocol, they can get stuck or lost.
     /// @param amt The given amount
     function give(uint256 receiver, IERC20 erc20, uint128 amt) public whenNotPaused {
-        if (amt > 0) _transferFromCaller(erc20, amt);
-        drips.give(_callerAccountId(), receiver, erc20, amt);
+        _giveAndTransfer(_callerAccountId(), receiver, erc20, amt);
     }
 
     /// @notice Sets the message sender's streams configuration.
@@ -131,17 +130,16 @@ contract AddressDriver is Managed, ERC2771Context {
         uint32 maxEndHint2,
         address transferTo
     ) public whenNotPaused returns (int128 realBalanceDelta) {
-        if (balanceDelta > 0) _transferFromCaller(erc20, uint128(balanceDelta));
-        realBalanceDelta = drips.setStreams(
+        return _setStreamsAndTransfer(
             _callerAccountId(),
             erc20,
             currReceivers,
             balanceDelta,
             newReceivers,
             maxEndHint1,
-            maxEndHint2
+            maxEndHint2,
+            transferTo
         );
-        if (realBalanceDelta < 0) drips.withdraw(erc20, transferTo, uint128(-realBalanceDelta));
     }
 
     /// @notice Sets the account splits configuration.
@@ -171,9 +169,5 @@ contract AddressDriver is Managed, ERC2771Context {
     /// @param accountMetadata The list of account metadata.
     function emitAccountMetadata(AccountMetadata[] calldata accountMetadata) public whenNotPaused {
         drips.emitAccountMetadata(_callerAccountId(), accountMetadata);
-    }
-
-    function _transferFromCaller(IERC20 erc20, uint128 amt) internal {
-        erc20.safeTransferFrom(_msgSender(), address(drips), amt);
     }
 }
